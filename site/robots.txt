@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://marccollp2-bot.github.io/glowox-web/sitemap.xml

@@ -1,0 +1,67 @@
+name: Actualizar web
+
+# Lee los chollos que el bot de Telegram (repo privado glowox-cosmetica) ya ha publicado y regenera la web.
+# No toca el bot: solo lee su carpeta data/ con una clave de despliegue de SOLO LECTURA (secret BOT_REPO_KEY).
+on:
+  schedule:
+    - cron: "7,37 * * * *"   # cada 30 min: los chollos salen a 7:30, 10:30, 19:30, 20:30 (+ extras)
+  workflow_dispatch:
+  repository_dispatch:
+    types: [glowox-published]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: web
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Leer los chollos publicados del bot
+        env:
+          BOT_REPO_KEY: ${{ secrets.BOT_REPO_KEY }}
+        run: |
+          mkdir -p ~/.ssh && echo "$BOT_REPO_KEY" > ~/.ssh/bot && chmod 600 ~/.ssh/bot
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/bot -o StrictHostKeyChecking=accept-new"
+          git clone -q --depth 1 --filter=blob:none --sparse git@github.com:marccollp2-bot/glowox-cosmetica.git ../bot
+          git -C ../bot sparse-checkout set data
+          rm -f ~/.ssh/bot
+      - name: Generar la web
+        env:
+          TZ: Europe/Madrid
+        run: node tools/build.mjs ../bot/data site
+      - name: Guardar
+        id: save
+        run: |
+          git config user.name "glowox-bot"
+          git config user.email "glowox-bot@users.noreply.github.com"
+          git add -A site
+          if git diff --cached --quiet; then echo "Web sin cambios"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git commit -qm "chollos: $(TZ=Europe/Madrid date +%F\ %H:%M)"
+          for i in 1 2 3; do git pull -q --rebase -X theirs && git push -q && break; sleep $((i*5)); done
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.save.outputs.changed == 'true' || github.event_name != 'schedule'
+        with:
+          path: site
+      - id: deploy
+        if: steps.save.outputs.changed == 'true' || github.event_name != 'schedule'
+        uses: actions/deploy-pages@v4
+      - name: Avisar a Bing/Yandex (IndexNow)
+        if: steps.save.outputs.changed == 'true'
+        run: |
+          sleep 20
+          curl -s -o /dev/null -w "IndexNow: %{http_code}\n" -H "Content-Type: application/json; charset=utf-8" --data @site/data/indexnow.json https://api.indexnow.org/indexnow || true
